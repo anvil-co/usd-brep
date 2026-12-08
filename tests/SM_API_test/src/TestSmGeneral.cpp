@@ -22,6 +22,7 @@
 #include <SmAxis2Placement.h>
 #include <SmCircle.h>
 #include <SmCone.h>
+#include <SmCrvOnSurf.h>
 #include <SmPrimitiveCreation.h>
 #include <SmBSplineCurve.h>
 #include <SmCylinder.h>
@@ -30,6 +31,7 @@
 #include <SmTorus.h>
 #include <SmEdge.h>
 #include <SmFace.h>
+#include <SmFaceProps.h>
 #include <SmFeatureExecutive.h>
 #include <SmLine.h>
 #include <SmPlane.h>

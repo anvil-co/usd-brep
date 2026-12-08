@@ -31,6 +31,16 @@
 class SmDerivSurfDefinition;
 class SmVertex;
 
+// Geometric evidence from one direction of a connected boundary walk.
+// ON distinguishes a completed sampled walk from an unresolved connection.
+enum SmSeamSideType
+{
+  SM_SEAM_SIDE_UNKNOWN, // No unique endpoint correspondence was available.
+  SM_SEAM_SIDE_MIN,     // The connected curve leaves the seam toward the minimum side.
+  SM_SEAM_SIDE_MAX,     // The connected curve leaves the seam toward the maximum side.
+  SM_SEAM_SIDE_ON       // The walk returns around the loop without an off-seam sample.
+};
+
 /*******************************************************************//**
 PURPOSE: This class represents topological edgeuses within a Brep.
 
@@ -124,6 +134,10 @@ public:
   // UVTrimCurve management: UVtrimCurve stored once for every Edgeuse/Mate pair (on Edgeuse with orientation == SM_OT_SAME) 
   SmBSplineCurve  * GetUVTrimCurve  (SmEdgeuse **pOptOwner=NULL) const ;             // rtn: UVTrimCurve from Edgeuse or Mate. Return NULL if none attached
   SmDropCurveFail * GetDropCurveFail(SmEdgeuse **pOptOwner=NULL) const ;             // rtn: State Data saved when UVTrimCurve was created
+  // GetOrCreateUVTrimCurve: building a new UVTrimCurve can increase tolerances (never decreases them).
+  //   CreateUVTrimCurve sets EdgeTol to 1.01 * the achieved gap when it had to retry with a looser tolerance,
+  //   and SetUVTrimCurve raises EdgeTol to >= 2 * MaxDistToSurf unless the Brep is validate-only.
+  //   SmEdge::SetTolerance cascades the increase to both end Vertex tolerances.
   SmStatus          GetOrCreateUVTrimCurve
   (
     SmCurve *& rpUVTrimCurve,                 // out: UVTrimCurve attached to Edgeuse/Mate pair                                                                           
@@ -278,6 +292,16 @@ public:
 
   // Return continuity of dihedral sector based on 5 point samples
   SmContinuityType    GetSectorContinuity  (double dAngTolDeg=SM_CONTINUITY_ANGLE) const; // NotUsed: in :
+
+  // Connected seam-side evidence, without UV trims or cached face properties.
+  SmStatus FindSeamSides
+   (double          dParameter,             // in : encounter parameter on this edge
+    SmSurfParamType eDirection,             // in : periodic parameter being crossed
+    double          dTolerance,             // in : 3D seam neighborhood
+    SmBoolean       bUseEdgeuseOrientation, // in : use stored directions, otherwise match connected endpoints
+    SmSeamSideType &reForwardSide,          // out: evidence toward the CCW edgeuse
+    SmSeamSideType &reBackwardSide)         // out: evidence toward the CW edgeuse
+   const;
 
   // Edge/Face   Gaps  
   // Edge/Vertex Gaps 

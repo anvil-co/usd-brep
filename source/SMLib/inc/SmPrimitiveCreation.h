@@ -216,10 +216,18 @@ public:
     double dInsideRadius,                   // in : Inside Radius measured from Z Axis, [greater than zero]                                 
     double dOutsideRadius,                  // in : Outside Radius measured from Z Axis, [greater than InsideRadius]                        
     double dStartAngDeg,                    // in : Start Position measured from X Axis in YX plane, [-360 to 360]                          
-    double dEndAngDeg,                      // in : Start Position measured from X Axis in YX plane, [EndAng-StartAng in range:(0 to 360]   
+    double dEndAngDeg,                      // in : End angle; sweep in (0,360] with
+                                            //    : dEndAngDeg - dStartAngDeg <= 360, else sweep is rejected
     const  SmAxis2Placement & crRefFrame    // in : Z Axis  = Cylinder centers                                                              
                                             //    : Origin  = Bot of CylBox                                                                 
                                             //    : XY Axes = Plane of Start and End angles measured from X Axis                            
+  );
+
+  SmStatus CreateCylinder
+  (
+    double dHeight,                               // in : height of result, [greater than zero]
+    double dRadius,                               // in : radius of result
+    const  SmAxis2Placement & crRefFrame          // in : Origin = base centre, Z Axis = cylinder axis
   );
 
   SmStatus CreateCone
@@ -287,8 +295,8 @@ public:
   SmStatus CreateLinearSweep
   (
     SmTArray<SmCurve*> & cp3DCurves,              // in : Must be coplanar - ObjMem:[owned and managed by new Edges] 
-    const SmVector3d   & crSweepVec,              // in : The sweep vector                                          
-    double               dSweepDist,              // in : Sweep = SweepDist * SweepVec                              
+    const SmVector3d   & crSweepVec,              // in : The sweep direction (non-zero; magnitude ignored)
+    double               dSweepDist,              // in : Sweep = SweepDist * unit(SweepVec)
     ULONG                nRepetitions,            // in : Number of end to end sweeps                               
     SmBoolean            bCapEnds,                // in : TRUE = build end caps                                     
     SmBoolean            bTestContinuity = TRUE   // in : TRUE = split input curves at C1 discontinuties               
@@ -305,7 +313,7 @@ public:
   SmStatus CreateLinearSweep
   ( 
     SmTArray<SmFace *> & aFaces,                  // in : Faces to sweep                 
-    const SmVector3d   & crSweepVec,              // in : The sweep vector               
+    const SmVector3d   & crSweepVec,              // in : The sweep direction (non-zero; magnitude ignored)
     double               dSweepDist,              // in : The sweep distance             
     ULONG                nRepetitions,            // in : Number of end to end sweeps    
     SmBoolean            bCapEnds                 // in : Cap ends if true               

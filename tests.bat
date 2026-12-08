@@ -127,8 +127,8 @@ set "USD_TEST_APP=%start_dir%\_build\windows-x86_64\release\usd_test_app.exe"
 set "USD_TO_OCCT=%start_dir%\_build\windows-x86_64\release\usd_to_occt.exe"
 :: Hard gate: fail fast if a required binary is missing so the Python suite cannot
 :: silently skip (or auto-discover a stale artifact for the wrong platform).
-if not exist "%OCCT_TO_USD%" (ECHO OCCT occt_to_usd importer tests failed: required binary missing %OCCT_TO_USD% & set rtn=1 & goto occt_exporter)
-if not exist "%USD_TEST_APP%" (ECHO OCCT occt_to_usd importer tests failed: required binary missing %USD_TEST_APP% & set rtn=1 & goto occt_exporter)
+if not exist "%OCCT_TO_USD%" (ECHO OCCT occt_to_usd importer tests failed: required binary missing "%OCCT_TO_USD%" & set rtn=1 & goto occt_exporter)
+if not exist "%USD_TEST_APP%" (ECHO OCCT occt_to_usd importer tests failed: required binary missing "%USD_TEST_APP%" & set rtn=1 & goto occt_exporter)
 call "_build\target-deps\python\python.exe" -m unittest discover -s tools\occt_to_usd_test -p "test_*.py"
 ECHO Error level after OCCT occt_to_usd importer tests:  %ERRORLEVEL%
 if %ERRORLEVEL% == 0 (
@@ -144,9 +144,9 @@ set rtn=1
 :occt_exporter
 ECHO Run OCCT usd_to_occt exporter tests
 cd "%start_dir%"
-if not exist "%USD_TO_OCCT%" (ECHO OCCT usd_to_occt exporter tests failed: required binary missing %USD_TO_OCCT% & set rtn=1 & goto occt_done)
-if not exist "%OCCT_TO_USD%" (ECHO OCCT usd_to_occt exporter tests failed: required binary missing %OCCT_TO_USD% & set rtn=1 & goto occt_done)
-if not exist "%USD_TEST_APP%" (ECHO OCCT usd_to_occt exporter tests failed: required binary missing %USD_TEST_APP% & set rtn=1 & goto occt_done)
+if not exist "%USD_TO_OCCT%" (ECHO OCCT usd_to_occt exporter tests failed: required binary missing "%USD_TO_OCCT%" & set rtn=1 & goto occt_done)
+if not exist "%OCCT_TO_USD%" (ECHO OCCT usd_to_occt exporter tests failed: required binary missing "%OCCT_TO_USD%" & set rtn=1 & goto occt_done)
+if not exist "%USD_TEST_APP%" (ECHO OCCT usd_to_occt exporter tests failed: required binary missing "%USD_TEST_APP%" & set rtn=1 & goto occt_done)
 call "_build\target-deps\python\python.exe" -m unittest discover -s tools\usd_to_occt_test -p "test_*.py"
 ECHO Error level after OCCT usd_to_occt exporter tests:  %ERRORLEVEL%
 if %ERRORLEVEL% == 0 (
@@ -157,7 +157,7 @@ set rtn=1
 )
 :occt_done
 
-ECHO Run brep_validator Python unittests
+ECHO Run brep_usdschema_validator Python unittests
 cd "%start_dir%"
 :: usd-validation-nvidia is pure Python. Install it into _build\pydeps, not into the
 :: interpreter, which can be a link into a shared packman cache. The folder is named
@@ -169,19 +169,19 @@ call "_build\target-deps\python\python.exe" -m pip install --quiet --disable-pip
 if errorlevel 1 (
 ECHO Installing usd-validation-nvidia failed
 set rtn=1
-goto brep_validator_done
+goto brep_usdschema_validator_done
 )
 )
 set "PYTHONPATH=%pydeps%;%PYTHONPATH%"
 :: Kept out of ( ) blocks: there cmd would read ERRORLEVEL before the call runs.
-call "_build\target-deps\python\python.exe" -m unittest discover -s tools\brep_validator_test -p "test_*.py"
-ECHO Error level after brep_validator Python unittests:  %ERRORLEVEL%
+call "_build\target-deps\python\python.exe" -m unittest discover -s tools\brep_usdschema_validator_test -p "test_*.py"
+ECHO Error level after brep_usdschema_validator Python unittests:  %ERRORLEVEL%
 if %ERRORLEVEL% == 0 (
-ECHO brep_validator Python unittests passed
+ECHO brep_usdschema_validator Python unittests passed
 ) else (
-ECHO brep_validator Python unittests failed
+ECHO brep_usdschema_validator Python unittests failed
 set rtn=1
 )
-:brep_validator_done
+:brep_usdschema_validator_done
 
 exit /B %rtn%

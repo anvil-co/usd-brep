@@ -109,13 +109,15 @@ SmStatus SmIntegrator::IntegrateIt
     dY.Add(0.0);
     SmODEIntegrator sODE(sEval);
     ULONG lOK, lBad;
-    if (sODE.RungeKuttaODEIntegrate(dY,dA,dB,dDesiredAccuracy,
-        (dB-dA)/10.0,(dB-dA)/100000000.0,lOK,lBad) == SM_SUCCESS) {
+    SmStatus eODEStatus = sODE.RungeKuttaODEIntegrate(dY,dA,dB,dDesiredAccuracy,
+        (dB-dA)/10.0,(dB-dA)/100000000.0,lOK,lBad);
+    if (eODEStatus == SM_SUCCESS) {
         double dODEResult = dY[0];
         rdResult = dODEResult;
     }
     else {
         rdResult = 0.0;
+        SER(eODEStatus);
     }
 //#endif
     return SM_SUCCESS;
@@ -768,9 +770,9 @@ SmStatus SmODEIntegrator::BulirschStoerStep(SmTArray<double> & y,
     nseq[4] = 8;
     nseq[5] = 10;
     nseq[6] = 12;
-    nseq[0] = 14;
-    nseq[0] = 16;
-    nseq[0] = 18;
+    nseq[7] = 14;
+    nseq[8] = 16;
+    nseq[9] = 18;
 
     ULONG reduct, exitflag=0;
     

@@ -4,7 +4,7 @@
 """Regression tests for the standalone OCCT `.brep` -> USD BrepArray converter (`occt_to_usd`).
 
 Runs the `occt_to_usd` CLI on a corpus of `.brep` fixtures, then validates each emitted BrepArray
-with the same `BrepValidator` the `brep_validator_test` suite uses, asserting zero failed checks.
+with the same `BrepUsdSchemaValidator` the `brep_usdschema_validator_test` suite uses, asserting zero failed checks.
 
 The committed corpus additionally runs a SMLib round-trip self-consistency check: each emitted
 BrepArray is re-imported into an `SmBrep` and run through `AssertValid` (via
@@ -23,7 +23,7 @@ Two suites keep shareable and unshareable data isolated:
     ``TestFiles/occt_breps_external`` directory (or wherever ``OCCT_BREP_EXTERNAL_DIR`` points), so
     they are never committed. The suite skips when no such files are present.
 
-The USD-runtime bootstrap and the `BrepValidator` itself are reused from the `brep_validator_test`
+The USD-runtime bootstrap and the `BrepUsdSchemaValidator` itself are reused from the `brep_usdschema_validator_test`
 harness (its ``utils.base_test_case``).
 """
 
@@ -38,14 +38,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-# Reuse the brep_validator test harness: it bootstraps the USD runtime, installs
-# usd-validation-nvidia, and exposes BrepValidatorBaseTestCase (with _collect_issues).
+# Reuse the brep_usdschema_validator test harness: it bootstraps the USD runtime, installs
+# usd-validation-nvidia, and exposes BrepUsdSchemaValidatorBaseTestCase (with _collect_issues).
 _THIS_DIR = Path(__file__).resolve().parent
-_VALIDATOR_TEST_DIR = _THIS_DIR.parent / "brep_validator_test"
+_VALIDATOR_TEST_DIR = _THIS_DIR.parent / "brep_usdschema_validator_test"
 if str(_VALIDATOR_TEST_DIR) not in sys.path:
     sys.path.insert(0, str(_VALIDATOR_TEST_DIR))
 
-from utils.base_test_case import REPO_ROOT, BrepValidatorBaseTestCase  # noqa: E402
+from utils.base_test_case import REPO_ROOT, BrepUsdSchemaValidatorBaseTestCase  # noqa: E402
 from pxr import Gf, Usd  # noqa: E402
 
 
@@ -131,7 +131,7 @@ def _usd_test_app_path() -> Path:
     return _built_binary("usd_test_app", "USD_TEST_APP")
 
 
-class _OcctBrepConvertMixin(BrepValidatorBaseTestCase):
+class _OcctBrepConvertMixin(BrepUsdSchemaValidatorBaseTestCase):
     """Shared convert + validate machinery; concrete suites supply the input directory."""
 
     inputs_dir: Path = None
@@ -179,13 +179,13 @@ class _OcctBrepConvertMixin(BrepValidatorBaseTestCase):
         return out_path
 
     def _validate_schema(self, out_path: Path, brep_path: Path):
-        """USD-level validation: run BrepValidator on the emitted BrepArray."""
+        """USD-level validation: run BrepUsdSchemaValidator on the emitted BrepArray."""
         issues = self._collect_issues(out_path)
         if issues:
             detail = "; ".join(
                 f"{getattr(getattr(i, 'requirement', None), 'code', '?')}: {getattr(i, 'message', i)}" for i in issues
             )
-            self.fail(f"BrepValidator reported {len(issues)} failed check(s) for {brep_path.name}: {detail}")
+            self.fail(f"BrepUsdSchemaValidator reported {len(issues)} failed check(s) for {brep_path.name}: {detail}")
 
     def _assert_valid_ranges(self, out_path: Path, brep_path: Path):
         """Importer-authored ranges must be finite, non-empty, and bounded for line edges."""
@@ -880,6 +880,30 @@ class OcctBrepCorpusTestCase(_OcctBrepConvertMixin):
         self.assertEqual(list(prim.GetAttribute("loop:edgeuseCount").Get()), [2])
         self.assertEqual(list(prim.GetAttribute("edgeuse:edgeIndex").Get()), [0, 1])
 
+    def test_plane_face_range_covers_bspline_extreme_between_samples(self):
+        """A plane's face:range must reach the true extreme of a B-spline edge, not just sampled points.
+
+        The range used to come from 24 uniform samples per edge, so a long B-spline edge whose
+        bulge fell between samples was left outside the face domain. SMLib then built UV trims
+        inside that domain that strayed from the edge, and the face area came out wrong.
+
+        The fixture's cubic edge runs from (100, 0) to (0, 0) at y = 10 except for a spike to
+        y = 460/11 (t = 0.524) whose knot spans, 0.517 to 0.531, all lie between two adjacent
+        samples of an even spacing of 1/24 or 1/64. Both of those samplings read y = 10 on each side
+        of the spike, so they neither see it nor refine it. The plane's frame is the world XY frame,
+        so u = x and v = y.
+        """
+        brep_path = self.inputs_dir / "plane_bspline_bulge.brep"
+        prim = self._single_brep_prim(self._convert(brep_path))
+        self.assertEqual(list(prim.GetAttribute("face:surfaceType").Get()), ["BrepSurfacePlaneAPI"])
+
+        uv_range = prim.GetAttribute("face:range").Get()
+        self.assertEqual(len(uv_range), 2)
+        self.assertAlmostEqual(float(uv_range[0][0]), 0.0, places=9)
+        self.assertAlmostEqual(float(uv_range[1][0]), 100.0, places=9)
+        self.assertAlmostEqual(float(uv_range[0][1]), 0.0, places=9)
+        self.assertAlmostEqual(float(uv_range[1][1]), 460.0 / 11.0, places=9)
+
     def test_genuine_full_period_faces_remain_analytic(self):
         """Natural one-period faces retain analytic surfaces and repeated seam-edge topology."""
         for filename, surface_type in (
@@ -955,8 +979,9 @@ class OcctBrepExternalTestCase(_OcctBrepConvertMixin):
         samples = self._discover()
         if not samples:
             reason = (
-                f"no external .brep samples in {self.inputs_dir} "
-                "(populate it or set OCCT_BREP_EXTERNAL_DIR; see its README)"
+                "optional third-party samples, not included: OpenCASCADE's data/occ .brep files cannot be "
+                "shipped with this repository because of their license. To run them, copy them into "
+                f"{self.inputs_dir} or set OCCT_BREP_EXTERNAL_DIR (see its README)"
             )
             _SUMMARY.record_suite_skip("external", reason)
             self.skipTest(reason)

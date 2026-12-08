@@ -92,7 +92,8 @@ public:
   // Std Constructor, copies gw_CURVE NURB object
   SmBSplineCurve(ULONG lDim, const gw_CURVE* cpGwNurb) ;
   
-  // Copy Constructor
+  // Copy Constructor, also used by Copy(). Not always exact: the copy may be healed so that
+  // it is safer for downstream kernel use.
   SmBSplineCurve(const SmBSplineCurve & crSourceCurve) ;
   
   // destructor
@@ -229,7 +230,7 @@ public:
   
   static SmStatus CreateCanonical(const SmContext           & crContext,            ///< [in] : context for new object construction                            <br>
                                   ULONG                       lDimension,           ///< [in] : valid dimension - 2 or 3                                       <br>
-                                  ULONG                       lDegree,              ///< [in] : valid degree - 1 through 32                                    <br>
+                                  ULONG                       lDegree,              ///< [in] : valid degree - 1 through 17                                    <br>
                                   const SmTArray<SmPoint3d> & crControlPointsList,  ///< [in] : Euclidian form of the control points.                          <br>
                                   SmBSplineCurveForm          eBSplineCurveForm,    ///< [in] : oneof  SM_CF_POLYLINE_FORM,  SM_CF_PARABOLIC_ARC,              <br>
                                                                                     ///<      :    SM_CF_CIRCULAR_ARC,   SM_CF_HYPERBOLIC_ARC,                 <br>
@@ -769,6 +770,8 @@ public:
   SmStatus Scale(double dScaleFactor) ;           
   SmStatus Scale(SmVector3d& rScaleVec, SmPoint3d& rScaleCenter) ;
   
+  // Heals knots that the scaling brings within tolerance of each other; spans shorter than that are merged,
+  // which can change the shape of the curve.
   SmStatus ScaleKnotVector(double dIntervalMin,    ///< [out]:                                    <br>
                            double dIntervalMax) ;  ///< [out]: scale knots to fit given interval  <br>
   

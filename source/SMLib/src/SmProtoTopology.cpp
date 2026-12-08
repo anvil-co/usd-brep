@@ -178,6 +178,31 @@ static SmStatus sm_FindPositionFromPCs
 } // end static sm_FindPositionFromPCs
 
 /*******************************************************************//**
+PURPOSE: Static helper: TRUE when two VertexDefinition positions are
+         close enough to be one vertex.
+
+USAGE NOTES----
+   SmProtoVertex::AddVertexDefinition() and
+   SmProtoTopologyManager::CanCombineVertexDefinitions() both use this,
+   so a VertexDefinition is only reused for a point that Resolve()
+   would combine with it.
+
+   The tightest logical tolerance causes problems, so the summed
+   tolerances are scaled; 4.0 is not quite enough.
+   [Reg_091215_s....; Reg_091215_s...._closed]
+***********************************************************************/
+static SmBoolean sm_AreVertexDefinitionPositionsCombinable
+ (const SmPoint3d & crPos1, // in : 1st VertexDefinition position
+  double            dTol1,  // in : 1st VertexDefinition tolerance, used as a ZoneTol3d
+  const SmPoint3d & crPos2, // in : 2nd VertexDefinition position
+  double            dTol2)  // in : 2nd VertexDefinition tolerance, used as a ZoneTol3d
+{
+  static constexpr double sdTolFactor = 5.0;
+  return ( crPos1.DistanceBetween( crPos2) <= sdTolFactor * ( dTol1 + dTol2 )) ? TRUE : FALSE ;
+
+} // end static sm_AreVertexDefinitionPositionsCombinable
+
+/*******************************************************************//**
 PURPOSE: Static helper: Classify a uv position against two Faces.
 
 USAGE NOTES---- 
@@ -1340,6 +1365,12 @@ SmBoolean SmEdgeDefinition::IsInteriorPoint(
   if(eStat != SM_SUCCESS  ||  ! bSuccess )
     { return FALSE; }
 
+  // SM_SO_MINIMIZE succeeds for any converged closest point, however far away.
+  // A TRUE result lets UpdateEdges() trim this EdgeDef to rdParam, so the position
+  // must actually lie on the curve.  Written as !(<=) so a NaN distance is rejected.
+  if(!(dDropDist <= sTol3d) )
+    { return FALSE; }
+
   // Sometimes for very short Edges, the point will be at or near the far end.  We don't want that.
   if(bAtStart == TRUE  &&  rdParam > m_pXSectInterval.GetMid() )
     { return FALSE; }
@@ -1459,6 +1490,10 @@ static int iDebugMe2=0;
 
       if(eStat != SM_SUCCESS )
       {
+          // MakeEdgeInFace() can fail after it has implanted the curves in a new Edge of
+          // Brep1, so forget any curve that now has an owner instead of deleting it.
+          if(m_pXSectCurve3d  != NULL && m_pXSectCurve3d ->GetOwner() != NULL ) { m_pXSectCurve3d  = NULL; }
+          if(m_pXSectUVCurve1 != NULL && m_pXSectUVCurve1->GetOwner() != NULL ) { m_pXSectUVCurve1 = NULL; }
           this->Destruct(); // Get rid of our curves, which were not consumed.
           SER( eStat) ;
       }
@@ -1918,11 +1953,17 @@ SmBoolean SmProtoVertex::ContainsPoint( const SmPoint3d &crPosition )
 PURPOSE: Return VertexDefinition matching Tgt Brep1/Brep2 SrcTopo objs
          or NULL for none
 
-USAGE NOTES---- 
+USAGE NOTES----
+   With pOptPos, the VertexDefinition must also be close enough to
+   combine with a point at pOptPos (sm_AreVertexDefinitionPositionsCombinable).
+   A ProtoVertex collects points within the CaptureDistance, and an Edge
+   can cross a Face at two of them; each needs its own VertexDefinition.
 ***********************************************************************/
 SmVertexDefinition * SmProtoVertex::FindMatchingVertexDefinition
- (const SmTopology * pTopo1, // in : Brep1 SrcTopo for desired ProtoDefinition
-  const SmTopology * pTopo2) // in : Brep2 SrcTopo for desired ProtoDefinition
+ (const SmTopology * pTopo1,  // in : Brep1 SrcTopo for desired ProtoDefinition
+  const SmTopology * pTopo2,  // in : Brep2 SrcTopo for desired ProtoDefinition
+  const SmPoint3d  * pOptPos, // in : position of the point to match, NULL to match SrcTopos only, default:[NULL]
+  double             dPosTol) // in : tolerance of the point at pOptPos, default:[0.0]
 {
   // locals
   ULONG ii ;
@@ -1933,7 +1974,10 @@ SmVertexDefinition * SmProtoVertex::FindMatchingVertexDefinition
     {
       SmVertexDefinition *pVD = m_sVertexDefinitions[ii];
       if(   pVD->GetSrcTopo( 1 ) == pTopo1
-         && pVD->GetSrcTopo( 2 ) == pTopo2)
+         && pVD->GetSrcTopo( 2 ) == pTopo2
+         && (   pOptPos == NULL
+             || sm_AreVertexDefinitionPositionsCombinable( pVD->GetPosition(), pVD->GetTolerance(),
+                                                           *pOptPos, dPosTol)))
         { return pVD; }
     }
 
@@ -2452,10 +2496,17 @@ SmStatus SmProtoVertex::AddVertexDefinition
   SmTopology * pTopo1 = SM_CAST_PTR( SmTopology, rPC1.GetObject()) ; NER(pTopo1) ;
   SmTopology * pTopo2 = SM_CAST_PTR( SmTopology, rPC2.GetObject()) ; NER(pTopo2) ;
 
-  // get VertexDefinition matching Tgt SrcTopo objs or NULL for none
-  SmVertexDefinition *pVD = this->FindMatchingVertexDefinition(pTopo1, pTopo2) ;
+  // position and tolerance a new VertexDefinition would get (see CreateVertexDefinition)
+  SmPoint3d sPos ;
+  double    dGap ;
+  SmBoolean bHavePos = ( sm_FindPositionFromPCs( rPC1, rPC2, sPos, dGap) == SM_SUCCESS ) ? TRUE : FALSE ;
+  double    dTol     = smos_3Max( (double)rPC1.GetTolerance(), (double)rPC2.GetTolerance(), (double)m_pProtoTopoMgr->GetTolerance()) ;
 
-  // no work - VertexDefintion with input Tgt SrcTopos already exists
+  // get VertexDefinition matching Tgt SrcTopo objs, and close enough to combine with
+  // the new point, or NULL for none
+  SmVertexDefinition *pVD = this->FindMatchingVertexDefinition(pTopo1, pTopo2, bHavePos ? &sPos : NULL, dTol) ;
+
+  // no work - VertexDefintion with input Tgt SrcTopos already exists at this point
   if(pVD != NULL) { // set output and return
       rpNewVD = pVD;
       return SM_SUCCESS;
@@ -3292,6 +3343,7 @@ PURPOSE: Combine two ProtoEdges: Add in the contents of another ProtoEdge into t
 
 USAGE NOTES---- 
    Moves the EdgeDefinitions from pOtherPE into this PE.
+   Also moves pOtherPE's coincident ProtoFaces onto this PE.
 ***********************************************************************/
 void SmProtoEdge::CombineProtoEdge( SmProtoEdge *pOtherPE )
 {
@@ -3329,12 +3381,32 @@ void SmProtoEdge::CombineProtoEdge( SmProtoEdge *pOtherPE )
 
   // Add in other PE's EdgeDefinitions, and remove them from pOtherPE.
   // Don't worry about combining these here, that will happen in Resolve().
-  for(ii=0;ii<pOtherPE->m_sEdgeDefs.GetSize();ii++)
+  // AddEdgeDefinition already removes pED from its previous owner, so a forward
+  // loop over pOtherPE->m_sEdgeDefs would shrink the array and skip every second entry.
+  // Walk a copy of the list.
+  SmTArray<SmEdgeDefinition *> sOtherEDs = pOtherPE->m_sEdgeDefs;
+  for(ii=0;ii<sOtherEDs.GetSize();ii++)
   {
-      SmEdgeDefinition *pED = pOtherPE->m_sEdgeDefs[ii];
+      SmEdgeDefinition *pED = sOtherEDs[ii];
       this->AddEdgeDefinition( pED) ;
       pOtherPE->RemoveEdgeDefinition( pED) ;
   }
+
+  // Take over pOtherPE's coincident ProtoFaces. The caller deletes pOtherPE right after
+  // this call, and RemoveProtoEdge does not update ProtoFaces, so a ProtoFace would
+  // otherwise keep pOtherPE in m_sCoincPEs.
+  for(ii=0;ii<pOtherPE->m_sCoincPFs.GetSize();ii++)
+  {
+      SmProtoFace *pPF = pOtherPE->m_sCoincPFs[ii];
+      if(pPF == NULL)
+        { continue; }
+      SmTArray<SmProtoEdge *> *pPFEdges = pPF->GetCoincProtoEdges();
+      ULONG idx;
+      if(pPFEdges->FindElement( pOtherPE, idx))
+        { pPFEdges->RemoveAt( idx) ; }
+      pPF->RelateCoincidentPF( this) ;
+  }
+  pOtherPE->m_sCoincPFs.ReSet() ;
 
 } // end SmProtoEdge::CombineProtoEdge
 
@@ -3565,6 +3637,23 @@ USAGE NOTES----
 ***********************************************************************/
 SmProtoTopologyManager::~SmProtoTopologyManager()
 {
+  // Cut the ProtoVertex <-> ProtoEdge links first: a ProtoVertex can still list a ProtoEdge that
+  // has moved to another ProtoVertex, and its destructor would then write into a deleted ProtoEdge.
+  ULONG ii ;
+  for ( ii = 0 ; ii < m_sPEs.GetSize() ; ii++ )
+    {
+      if ( m_sPEs[ii] == NULL ) { continue ; }
+      m_sPEs[ii]->SetStartProtoVertex( NULL ) ;
+      m_sPEs[ii]->SetEndProtoVertex( NULL ) ;
+    }
+  for ( ii = 0 ; ii < m_sPVs.GetSize() ; ii++ )
+    {
+      if ( m_sPVs[ii] != NULL )
+        {
+          m_sPVs[ii]->GetProtoEdges().ReSet() ;
+        }
+    }
+
   // Let these guys do the work.
   SmObjsDelete< SmProtoVertex* > sCleanPVs( &m_sPVs) ;
   SmObjsDelete< SmProtoEdge*   > sCleanPEs( &m_sPEs) ;
@@ -5885,7 +5974,7 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
       SmBoolean bDebugMe = FALSE ;
       if(bDebugMe )
       {
-          TCHAR sBuff[SM_MAXSIZE];
+          TCHAR sBuff[SM_TBLOCK_SIZE];
           smos_sprintf( sBuff, _T( "ProtoVertex #%lu, VertexDefinition #0 \n" ), ii) ;
           smos_WriteBuffer( sBuff) ;
           SmVertex *pDBrep1Vtx1 = pVD1->GetFinalVertex( 1) ;  
@@ -5903,7 +5992,7 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
 #ifdef SM_DEBUG_CODE
           if(bDebugMe )
           {
-              TCHAR sBuff[SM_MAXSIZE];
+              TCHAR sBuff[SM_TBLOCK_SIZE];
               smos_sprintf( sBuff, _T( "ProtoVertex #%lu, VertexDefinition #%lu \n" ), ii, jj) ;
               smos_WriteBuffer( sBuff) ;
               SmVertex *pDBrep1Vtx2 = pVD2->GetFinalVertex( 1) ;
@@ -6027,7 +6116,7 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
                           if(pEdgeMate != NULL )
                             { m_pTI->RemoveRelationship( pE1, pEdgeMate) ; }
                           if(pOtherVtxMate != NULL )
-                            { m_pTI->RemoveRelationship( pBrep2Vtx2, pOtherVtxMate) ; }
+                            { m_pTI->RemoveRelationship( pBrep1Vtx2, pOtherVtxMate) ; }
 
 
                           //cbi Update this ProtoTopoMgr: need to find the EdgeDefs for pE1, pE2.
@@ -6228,7 +6317,9 @@ SmStatus SmProtoTopologyManager::GlueCoincidentBrepVertices()
                     || sDeletedEdges2.IsIn( pThisED->GetFinalEdge( 2 ) ) )
                   {
                       pThisPE->RemoveEdgeDefinition( pThisED) ;
-                      pThisED->Destruct();
+                      // No Destruct(): this EdgeDefinition was imprinted, so its curves belong to
+                      // the Breps' Edges (the deleted Edge took its own along). The destructor
+                      // deletes only the curves no Brep took.
                       delete pThisED; pThisED = NULL;
                   }
               }
@@ -6363,19 +6454,9 @@ SmBoolean bDebugMe = FALSE;
     { return SM_SUCCESS; }
 
   // Check distance: if they're too far apart, we can't combine them.
-  // Use the same criteria as in CanCombineVertexDefinitions().
   // We were generous with tols while collecting (CaptureDistance), so we should test here.
-  // Unfortunately, if we use the tightest logical tolerance, this causes problems.
-  // We have to increase it somewhat.  4.0 is not quite enough.
-  // We should look closely into this.
-  // [Reg_091215_s....; Reg_091215_s...._closed]
-  static constexpr double sdTolFactor = 5.0;
-  SmPoint3d sPos1( pVD1->GetPosition()) ;
-  SmPoint3d sPos2( pVD2->GetPosition()) ;
-  double dDist = sPos1.DistanceBetween( sPos2) ;
-  double dTol  = pVD1->GetTolerance() + pVD2->GetTolerance(); // tolerance used as a ZoneTol3d
-  dTol *= sdTolFactor; // (ouch)
-  if(dDist > dTol )
+  if(! sm_AreVertexDefinitionPositionsCombinable( pVD1->GetPosition(), pVD1->GetTolerance(),
+                                                  pVD2->GetPosition(), pVD2->GetTolerance()) )
     { return SM_SUCCESS; }
 
   // They're both connected.  Since they're within tolerance, get rid of the ones
@@ -6922,7 +7003,7 @@ SmBoolean bDebugMe3=FALSE;
                                           SM_SR_ALL,             // in : SM_SR_SINGLE=get best solution, SM_SR_ALL=get all solutions                           
                                           sSols) ;                // out: array of problem solutions reported as curve parameter values                         
   if(eStat != SM_SUCCESS || sSols.GetSize() == 0 )
-    { return SM_SUCCESS; }
+    { return FALSE ; }
 
   // First idea that was causing problems
   //  // locals - new Topology
@@ -7096,7 +7177,7 @@ SmBoolean bDebugMe=FALSE;
   
       // locals
       SmBoolean                 bReplaceCoinPE = FALSE ;
-      SmProtoFace             * pPF            = NULL ;
+      SmTArray<SmProtoFace *>   sReplacePFs;       // every ProtoFace that listed a PE of the group
       SmTArray<SmProtoFace *>   sPFs           = GetProtoFaces() ;
       
       // gwc - does this next section need to be rewritten for multiple CoinPF cases
@@ -7108,11 +7189,10 @@ SmBoolean bDebugMe=FALSE;
 
       // PFs keep a list of coincident PEs. Remember when any Overlap PE is also a PF coincident PE so that stale pointers can be refreshed.
       
-      // remember the first pPF where any of the sOverLappingGroup are listed as a pPF->CoinProtoEdge - gwc: should we check all pPF and keep a list?
+      // Check every ProtoFace: the group can be coincident with more than one, and its PEs are deleted below.
       for(jj=0;jj<sPFs.GetSize();jj++)
         {
-          // remember 1st ProtoFace found with CoinPEs from this OverlappingPE group - gwc: should we check all pPF and keep a list?
-          pPF = sPFs[jj] ; 
+          SmProtoFace * pPF = sPFs[jj];
 
           // locals
           SmTArray<SmProtoEdge *> * pCoinPEs = pPF->GetCoincProtoEdges() ;
@@ -7125,7 +7205,7 @@ SmBoolean bDebugMe=FALSE;
           if(pCoinPEs->GetSize() != sSize )
             {
               bReplaceCoinPE = TRUE ;
-              break ;
+              sReplacePFs.Add(pPF);
             }
         } // end check for these PEs on existing PFs
   
@@ -7216,7 +7296,7 @@ SmBoolean bDebugMe=FALSE;
       //   pTopo1         = 1st min dim Brep1 src object found, lDim1 = dim of pTopo1
       //   pTopo2         = 1st min dim Brep2 src object found, lDim2 = dim of pTopo2
       //   bReplaceCoinPE = TRUE when any Overlap PE is also a Face coincident PE
-      //   pF             = First Face where any Overlapping PE was listed as a CoinFace (bReplaceCoinPE == TRUE), else NULL
+      //   sReplacePFs    = every ProtoFace where any Overlapping PE was listed as a CoinPE (empty when bReplaceCoinPE == FALSE)
       // all PE[ii]->OverlapGroupPEs have been removed from ProtoTopo model and deleted
       // all PE[ii]->OverlapGroupPVs whose PE counts went to zero have been deleted
       
@@ -7447,12 +7527,15 @@ SmBoolean bDebugMe=FALSE;
                                                        // out: optional, TRUE  = rpNewPE was created, NULL to ignore, default:[NULL]
                                                        //                FALSE = rpNewPE was found
                                                        // 
-              // when any OverlappingPE was a CoinPE in pPF - add all New or Found PEs back into the PF->CoincPE list
+              // when any OverlappingPE was a CoinPE in a PF - add all New or Found PEs back into each of those PF->CoincPE lists
               if(pNewPE && bReplaceCoinPE)
                 {
-                  SmTArray< SmProtoEdge* > * pCoinPEs;
-                  pCoinPEs = pPF->GetCoincProtoEdges();
-                  pCoinPEs->AddUnique(pNewPE) ;
+                  for(ULONG ll = 0; ll < sReplacePFs.GetSize(); ll++)
+                    {
+                      SmTArray< SmProtoEdge* > * pCoinPEs;
+                      pCoinPEs = sReplacePFs[ll]->GetCoincProtoEdges();
+                      pCoinPEs->AddUnique(pNewPE);
+                    }
                 }
             } // end for each curve interval
         } // end for each curve classification

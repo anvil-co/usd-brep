@@ -1514,7 +1514,7 @@ NOTES: See STEP Part 42
 SmStatus SmBSplineCurve::CreateCanonical
   (const SmContext           & crContext,             // in : context for new object construction
    ULONG                       lDimension,            // in : valid dimension - 2 or 3  
-   ULONG                       lDegree,               // in : valid degree - 1 through 32  
+   ULONG                       lDegree,               // in : valid degree - 1 through 17  
    const SmTArray<SmPoint3d> & crControlPointsList,   // in : Euclidian form of the control points.
    SmBSplineCurveForm          eBSplineCurveForm,     // in : oneof  SM_CF_POLYLINE_FORM,  SM_CF_PARABOLIC_ARC, 
                                                       //             SM_CF_CIRCULAR_ARC,   SM_CF_HYPERBOLIC_ARC,
@@ -1536,6 +1536,7 @@ SmStatus SmBSplineCurve::CreateCanonical
     {  // If have weights make sure have right number of them
       if (cpOptWeights->GetSize() != crControlPointsList.GetSize()) SER(SM_ERR_INVALID_INPUT);
     }
+  if (crKnotMultiplicities.GetSize() < crKnots.GetSize()) SER(SM_ERR_INVALID_INPUT);
 
   // Make compatable knots array
   SmTArray<double> sNewKnots;
@@ -1548,6 +1549,8 @@ SmStatus SmBSplineCurve::CreateCanonical
           sNewKnots.Add(dKnot);
         }
     }
+  // NLIB reads one knot per control point plus lDegree+1 more
+  if (sNewKnots.GetSize() < crControlPointsList.GetSize() + lDegree + 1) SER(SM_ERR_INVALID_INPUT);
 
   // Make compatable weight array
   SmTArray<double> sTmpWeights;
@@ -5737,9 +5740,7 @@ SmStatus SmBSplineCurve::MatchWeights
 PURPOSE: Given a type of validity check to perform, determine if the
     curve passes.
 
-NOTES: This method violates predicate protocol by having side effects.
-       It calls N_CrvIsNotReversed asking to move Cpts to fix a
-       Cpts sequence reversal.
+NOTES: A reversed Cpts sequence is reported (SM_VC_REVERSE_DIRECTION), not fixed.
 ***********************************************************************/
 SmBoolean SmBSplineCurve::PassesValidityCheck
   (SmValidityCheckType eChecks,
@@ -5768,12 +5769,9 @@ SmBoolean bDebugMe = FALSE ;
   if (eChecks == SM_VC_ALL || eChecks == SM_VC_REVERSE_DIRECTION) 
     {
 
-      // GWC_NOTE: GWC_N_CrvIsNotReversed_HAS_SIDE_EFFECTS GWC_LINE ;
-      //           Making the last N_CrvIsNotReversed arg == true here violates the idea that we
-      //           are just checking validity since it may also modify the curve if a bad case is found.
-      //           However, on balance this is a preferred solution
+      // Report only: a const check must not modify the curve.
       gw_FLAG err = N_CrvIsNotReversed( ((SmBSplineCurve *)this)->GetOrCreateGwNurbPointer(), 
-                                        true) ; /* in : TRUE = Move CPts to fix a Cpts sequence reversal, FALSE=don't */
+                                        false) ; /* in : TRUE = Move CPts to fix a Cpts sequence reversal, FALSE=don't */
 
       if (err) 
         {
@@ -7248,15 +7246,17 @@ SmStatus SmBSplineCurve::ReadFromDB
   SER(  (   rpNewCurve == NULL
          || rpNewCurve->IsKindOf(SmBSplineCurve_TYPE)) ? SM_SUCCESS : SM_ERR) ;
 
-  // init output object
-  SmBSplineCurve *pBSplineCurve =   (rpNewCurve == NULL)
-                                  ? new (crContext) SmBSplineCurve(lDim)
-                                  : (SmBSplineCurve *)rpNewCurve ;
+  // init output object - a new one is made only once the whole curve has been read,
+  // so a read that fails part way has none to free
+  SmBSplineCurve *pBSplineCurve = (SmBSplineCurve *)rpNewCurve ;
+
   // file type
   SmFileType eType = rDB.GetFileType();
 
   // locals
   gw_REAL    wx, wy, wz, w;
+  const TCHAR *cpReadFailedMsg = _T("NURBS curve data ends early or holds text that is not a number.") ;
+  SM_REF1(cpReadFailedMsg) ; // release builds drop SER_MSG messages
 
   // Get parameters from the top 
   gw_INDEX   i, n ;
@@ -7285,6 +7285,8 @@ SmStatus SmBSplineCurve::ReadFromDB
                                 SER(rDB.ReadLong(lBSplineCurveForm));
                               }
                          }
+  SER_MSG(rDB.ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, cpReadFailedMsg) ;
+
   // GWC: [prog_test SmCurve::ReadFromFile("C:\\TestFiles\\pt_TestFiles\\Drop\\PS_LiftCrv_Crv1.dat")]
   //  works when lDim == 3 and lReadDim == 2 so removing this check - its not needed.
   //      if(lDim != (ULONG)lReadDim)
@@ -7298,6 +7300,46 @@ SmStatus SmBSplineCurve::ReadFromDB
   //            }
   //        }
 
+  // A curve above NL_MAXDEG evaluates, but a surface built from it (an extrusion or a
+  // sweep) has that degree and overflows NLib's surface evaluators, which size their
+  // stack arrays by NL_MAXDEG. A degree-0 curve has a zero tangent. NLib's own curve
+  // checks also cap curves at NL_MAXDEG, so reject anything outside [1, NL_MAXDEG].
+  if (p < 1 || p > NL_MAXDEG)
+    {
+      TCHAR sMessage[SM_TBLOCK_SIZE];
+      SM_SPRINTF(sMessage,
+                 _T("NURBS curve degree %d is outside the supported range 1 to %d."),
+                 (int)p,
+                 NL_MAXDEG);
+      SER_MSG(SM_ERR_INVALID_INPUT, sMessage);
+    }
+
+  // The count comes straight from the file too, as the highest index. A curve needs at
+  // least degree + 1 control points, and the NURB is one block whose byte size is a ULONG,
+  // so reject a count that would overflow it before it sizes anything.
+  if (n < p)
+    {
+      TCHAR sMessage[SM_TBLOCK_SIZE];
+      SM_SPRINTF(sMessage,
+                 _T("NURBS curve control point count %lld is fewer than degree + 1 (%d)."),
+                 (long long)n + 1,
+                 (int)p + 1);
+      SER_MSG(SM_ERR_INVALID_INPUT, sMessage);
+    }
+  if ((ULONG)n >= ULONG_MAX / (4 * sizeof(gw_CPOINT)))
+    {
+      TCHAR sMessage[SM_TBLOCK_SIZE];
+      SM_SPRINTF(sMessage, _T("NURBS curve control point count %lld is too large."), (long long)n + 1);
+      SER_MSG(SM_ERR_INVALID_INPUT, sMessage);
+    }
+  // Any nonzero flag would otherwise select the rational read below.
+  if (rat != NL_NO && rat != NL_YES)
+    {
+      TCHAR sMessage[SM_TBLOCK_SIZE];
+      SM_SPRINTF(sMessage, _T("NURBS curve rational flag %d is neither %d nor %d."), (int)rat, NL_NO, NL_YES);
+      SER_MSG(SM_ERR_INVALID_INPUT, sMessage);
+    }
+
   // knot count
   gw_INDEX m = n+p+1;
 
@@ -7305,6 +7347,9 @@ SmStatus SmBSplineCurve::ReadFromDB
   gw_CURVE *cur = sm_AllocateNurbCurve(n,p,m);
   if(cur == NULL)
     { SER(SM_ERR) ; }
+
+  // frees the NURB on every failure below, until the curve takes it
+  SmMemDelete sNurbCleanup(cur) ;
 
   // curve locals
   gw_CPOINT  *Pw;
@@ -7329,6 +7374,7 @@ SmStatus SmBSplineCurve::ReadFromDB
                      else /* Binary */      { SER(rDB.ReadDouble(wx));
                                               SER(rDB.ReadDouble(wy));
                                             }
+                     SER_MSG(rDB.ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, cpReadFailedMsg) ;
                      N_CPtFromWxWyWz(wx,wy,NL_NOZ,NL_NOW,&Pw[i]);
                    }
                } break ;
@@ -7345,6 +7391,7 @@ SmStatus SmBSplineCurve::ReadFromDB
                                               SER(rDB.ReadDouble(wy));
                                               SER(rDB.ReadDouble(wz));
                                             }
+                     SER_MSG(rDB.ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, cpReadFailedMsg) ;
                      N_CPtFromWxWyWz(wx,wy,wz,NL_NOW,&Pw[i]);
                    }
                } break ;
@@ -7361,6 +7408,7 @@ SmStatus SmBSplineCurve::ReadFromDB
                                               SER(rDB.ReadDouble(wy));
                                               SER(rDB.ReadDouble(w));
                                             }
+                     SER_MSG(rDB.ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, cpReadFailedMsg) ;
                      N_CPtFromWxWyWz(wx,wy,NL_NOZ,w,&Pw[i]);
                    }
                } break ;
@@ -7378,6 +7426,7 @@ SmStatus SmBSplineCurve::ReadFromDB
                                               SER(rDB.ReadDouble(wz));
                                               SER(rDB.ReadDouble(w));
                                             }
+                     SER_MSG(rDB.ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, cpReadFailedMsg) ;
                      N_CPtFromWxWyWz(wx,wy,wz,w,&Pw[i]);
                    }
                } break ;
@@ -7396,9 +7445,13 @@ SmStatus SmBSplineCurve::ReadFromDB
                              }
       else /* Binary */      { SER(rDB.ReadDouble(U[i]));
                              }
+      SER_MSG(rDB.ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, cpReadFailedMsg) ;
     }    
 
-  // Set output
+  // Set output - the curve now owns the NURB
+  if (pBSplineCurve == NULL)
+    { pBSplineCurve = new (crContext) SmBSplineCurve(lDim) ; }
+  sNurbCleanup.Clear() ;
   pBSplineCurve->m_pNurb               = cur ;
   pBSplineCurve->m_bNurbIsBorrowed     = FALSE ;
   pBSplineCurve->m_bOutOfBoundsEnabled = FALSE ;
@@ -7406,13 +7459,16 @@ SmStatus SmBSplineCurve::ReadFromDB
   pBSplineCurve->m_eBSplineCurveForm   = (SmBSplineCurveForm) lBSplineCurveForm ;
   pBSplineCurve->m_lDim                = (ULONG)lReadDim ;
 
-  rpNewCurve = pBSplineCurve ;
-
   // fix 2d curve representations
   if (lDim == 2 && lReadDim == 3) 
     {
-      SER(rpNewCurve->ConvertTo2D());
+      SmStatus eStatus = pBSplineCurve->ConvertTo2D() ;
+      if (eStatus != SM_SUCCESS && rpNewCurve == NULL)
+        { delete pBSplineCurve ; }
+      SER(eStatus);
     }
+
+  rpNewCurve = pBSplineCurve ;
 
   // all done
   return(SM_SUCCESS) ; 
@@ -7584,6 +7640,7 @@ SmAssertReportLabel sAssertBSplineCurve_list[] =
  /* 11 */ {SM_AT_GEOMETRIC, _T("Bad SpeedPt"),   _T("2D BSplineCurve Warning: Interior 1st Deriv too slow, less than AvgSpeed/10000 (often an almost kink or almost singular point - never good practice)") },
  /* 12 */ {SM_AT_GEOMETRIC, _T("Bad SpeedPt"),   _T("3D BSplineCurve Warning: Interior 1st Deriv too slow, less than AvgSpeed/10000 (often an almost kink or almost singular point - never good practice)") },
 
+ // 13 and 14 are not checked: a small radius of curvature is valid geometry.
  /* 13 */ {SM_AT_GEOMETRIC, _T("Bad CurveCusp"),     _T("2D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired)") },
  /* 14 */ {SM_AT_GEOMETRIC, _T("Bad CurveCusp"),     _T("3D BSplineCurve Warning: Extremely small radius of curvature (often an almost kink point - sometimes what's desired)") },
  /* 15 */ {SM_AT_GEOMETRIC, _T("Bad Repeated CPts"), _T("BSplineCurve has Internal Coincident ControlPoints (causes internal point singularity)") },
@@ -7601,7 +7658,6 @@ NOTES: Checks made:
  - kinks at multiple knots
  - zero first derivative at multiple knots
  - vanishing first derivatives anywhere
- - tiny radius of curvature anywhere
 
  Note: can't add an optional argument to this because it's virtual:
        would have to add it to every class's method.
@@ -7750,8 +7806,6 @@ static       ULONG lFoundItem ;
   SmBoolean bAnalytic = IsAnalytic();
 
   // for debug - data at failing tests
-  double dMinRadius         =  SM_BIG_DOUBLE ;
-  double dMinRadiusParam    = -SM_BIG_DOUBLE ;
   double dMin1stDerivParam  = -SM_BIG_DOUBLE ;
 #ifdef SM_DEBUG_CODE
   double dMinSinAngRadParam = -SM_BIG_DOUBLE ;
@@ -7955,90 +8009,6 @@ static       ULONG lFoundItem ;
           //      break ;
 
        } // end iter all min Deriv solutions
-
-//    // if this is a UVTrimCurve with a given pCrvOnSurf pointer
-      SmBSplineCurve *pCopyCurve = NULL ;
-      SmObjDelete sCopyClean(pCopyCurve) ; // Will be set only if a copy is made.
-//    if(   this->GetDim() == 2
-//       && pOptCrvOnSurf != NULL)
-//      {
-//        // copy and scale the UVTrimCurve so that it lives on a surface
-//        // mapping which is similar to arc-length parameterizations
-//
-//        // Surface UVDomain
-//        SmExtent2d sSurfUVDomain = pOptCrvOnSurf->GetNaturalUVDomain() ;
-//
-//        // MidCurve Evaluation
-//        SmPoint3d sMidCurvePointXYZ ;
-//        this->EvaluatePoint(GetNaturalInterval().Evaluate(.5), sMidCurvePointXYZ) ;
-//
-//        // Surface deriviatives at midCurve evaluation watch out for singularities
-//        SmPoint2d sMidCurvePointUV(sMidCurvePointXYZ.x, sMidCurvePointXYZ.y) ;
-//        SmSurfParamType eSingularDirection ;
-//        if(pOptCrvOnSurf->IsSingularity(sMidCurvePointUV, eSingularDirection))
-//          {
-//            sMidCurvePointUV = sSurfUVDomain.Evaluate(.5, .5) ;
-//          }
-//        SmPoint3d sSurfPoint, sSurfDu, sSurfDv ;
-//        pOptCrvOnSurf->Evaluate1stDerivatives(sMidCurvePointUV, TRUE, TRUE,
-//                                              sSurfPoint, sSurfDu, sSurfDv) ; 
-//
-//        // pick scale factors so that surface is near arclength parameterization
-//        // watch out for surface singularities
-//        double dScaleU = sSurfDu.Length() ;
-//        double dScaleV = sSurfDv.Length() ;
-//
-//        // Copy the UVTrimCurve and scale its control points
-//        pCopyCurve = new (this->GetContext()) SmBSplineCurve(*this) ;
-//        sCopyClean.SetObj( pCopyCurve );
-//        ULONG lControlPointCount = pCopyCurve->m_pNurb->pol->n + 1 ;
-//        CPOINT *pPw = pCopyCurve->m_pNurb->pol->Pw ;
-//        for(ULONG ii=0;ii<lControlPointCount;ii++)
-//          {
-//            pPw[ii].x *= dScaleU ;
-//            pPw[ii].y *= dScaleV ;
-//          } 
-//            
-//      } // end scaling of UVTrimCurves when given pOptCrvOnSurf
-
-      if ( pCopyCurve == NULL )
-        { pCopyCurve = (SmBSplineCurve*)this; }
-
-      // Another type of kink check: vanishing radius of curvature.
-      pCopyCurve->GlobalPropertyAnalysis( sDomain, SM_CP_MINIMIZE_RADIUS_OF_CURVATURE,
-                                          NULL, NULL, dMinSep, rSolutionArray );
-
-      if(dMinRadius < dTol)
-        {
-          // Note, the same comment as for MINIMIZE_FIRST_DERIVATIVE could
-          // apply here, but in this case the function value used is indeed
-          // the actual radius of curvature.
-
-          // save values for debugging convenience
-          dMinRadius      =   rSolutionArray.GetSize() > 0
-                            ? rSolutionArray[0].m_vStart.m_dSolutionValue 
-                            : SM_BIG_DOUBLE ;
-          dMinRadiusParam =   rSolutionArray.GetSize() > 0
-                            ? rSolutionArray[0].m_vStart.m_adParameters[0]
-                            : 0.0 ;
-
-          if(GetDim() == 2)
-            { 
-              /* 13 */
-              bRtn &= SM_ASSERT_VALUE_REPORT(13, SM_LEVEL_0, dMinRadius >= dTol, dTol, dMinRadius, _T("")) ;
-              SM_ASSERT_SET_OWNER_PARAM(SmPoint2d(dMinRadiusParam, 0.0)) ;
-              // SM_ASSERT_MSG( FALSE, _T("2D Curve Warning: Extremely small radius of curvature") );
-            }
-          if(GetDim() == 3)
-            { 
-              /* 14 */
-              bRtn &= SM_ASSERT_VALUE_REPORT(14, SM_LEVEL_0, dMinRadius >= dTol, dTol, dMinRadius, _T("")) ;
-              SM_ASSERT_SET_OWNER_PARAM(SmPoint2d(dMinRadiusParam, 0.0)) ;
-
-              // SM_ASSERT_MSG( FALSE, _T("3D Curve Warning: Extremely small radius of curvature") );
-            }
-          bRtn = FALSE;
-        }
     } // end not degnerate curve check
 
   /* 15 */ // Are Curve Internal ControlPoints Coincident
@@ -8071,8 +8041,7 @@ static       ULONG lFoundItem ;
                          : pFace    ? pFace->GetBrep()
                          : pEdgeuse ? pEdgeuse->GetBrep() 
                          : NULL ;
-      double dFailedParam = smos_4Min(smos_Fabs(dMinRadiusParam), 
-                                      smos_Fabs(dMin1stDerivParam), 
+      double dFailedParam = smos_3Min(smos_Fabs(dMin1stDerivParam), 
                                       smos_Fabs(dMinSinAngRadParam), 
                                       smos_Fabs(dMaxSinAngRadParam)) ;
       if(pEdge)    { pEdge->Dump() ; }

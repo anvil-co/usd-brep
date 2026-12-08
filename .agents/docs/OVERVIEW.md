@@ -5,7 +5,7 @@
 
 ## What It Is
 
-SMLib is a NURBS-based boundary representation (BRep) solid modeling kernel. It represents solids as collections of topological entities (shells, faces, edges, vertices) bound to exact geometric definitions (NURBS surfaces, B-spline curves, analytic primitives). This gives mathematically exact shape definitions that are resolution-independent, unlike polygon meshes.
+SMLib is a boundary representation (BRep) solid modeling kernel for NURBS and analytic geometry. It represents solids as collections of topological entities (shells, faces, edges, vertices) bound to exact geometric definitions (NURBS surfaces, B-spline curves, analytic primitives). This gives mathematically exact shape definitions that are resolution-independent, unlike polygon meshes.
 
 The library is structured in layers:
 
@@ -116,7 +116,7 @@ breps = sm.usd.import_breps("out.usda")
 Common docstring contracts for BRep operations are listed below. Consult the individual operation
 for exceptions and ownership details:
 
-- **`Pure: returns new <type>; inputs unchanged.`** — read-only producer. The result is a fresh handle; inputs survive untouched. Examples: `create_box`, `create_sphere`, `linear_sweep`, `offset_brep`, `shell_brep`, `tessellate`.
+- **`Pure: returns new <type>; inputs unchanged.`** — read-only producer. The result is a fresh handle; inputs survive untouched. Examples: `create_box`, `create_sphere`, `linear_sweep`, `shell_brep`, `tessellate`.
 - **`Consumes: <args>; returns new Brep.`** — ownership of the named inputs transfers to the operation; use only the returned Brep afterward. The result can reuse the modified primary operand, so a fresh allocation is not guaranteed. Examples: `boolean_union`, `boolean_difference`, `merge_breps`.
 - **`Mutates: <arg>; returns the same handle for chaining.`** — modifies the first argument in place *and* returns it, so calls compose: `box = sm.fillet_edges(sm.translate(box, (0, 0, 5)), edges, radius=0.5)`. Examples: `fillet_edges`, `cut`, `translate`, `rotate`, `heal_brep`. The mutator variant `Mutates: <arg>; returns (handle, ...diagnostics) for chaining.` returns a tuple with the handle first plus a few report values (e.g. `stitch_into_solid`, `unify_normals`); destructure as `brep, *diag = sm.stitch_into_solid(brep, ...)`.
 

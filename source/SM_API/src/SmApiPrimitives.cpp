@@ -31,6 +31,7 @@ GENERAL NOTES:
 #include <SmSphere.h>
 #include <SmTorus.h>
 #include <SmTol.h>
+#include <NL_Nurbsdef.h>    // NL_MAXDEG
 
 /*******************************************************************//**
 PURPOSE --- True for a finite dimension (radius, length, height) above zero.
@@ -388,7 +389,29 @@ SmApiStatus SmApiCreateCylinder
     SmBrep*& rpResult           ///< [out]: Resulting SmBrep
 )
 {
-    return SmApiCreateCone(crOrigin, dRadius, dRadius, dHeight, rpResult);
+    rpResult = NULL;
+    if( !SmApiIsPositiveDim( dRadius ) || !SmApiIsPositiveDim( dHeight ) )
+        return( SM_ERR_INVALID_INPUT );
+
+    SmVector3d sXaxis(1.0,0.0,0.0);
+    SmVector3d sYaxis(0.0,1.0,0.0);
+
+    SmAxis2Placement sRefFrame;
+    sRefFrame.SetCanonical( crOrigin, sXaxis, sYaxis );
+
+    SmBrep* pBrep = new (*SmApiGetOrCreateContext()) SmBrep();
+    SmObjDelete sBrepCleanup( pBrep );
+
+    SmPrimitiveCreation sPC(pBrep->GetInfiniteRegion());
+    SER( sPC.CreateCylinder( dHeight, dRadius, sRefFrame ) );
+
+#ifdef SM_ASSERT_VALID
+    SM_ASSERT_VALID( pBrep );
+#endif
+
+    sBrepCleanup.Clear();
+    rpResult = pBrep;
+    return( SM_SUCCESS );
 
 } // SmApiCreateCylinder
 
@@ -482,6 +505,8 @@ SmApiStatus SmApiCreateCone
 
     SmPrimitiveCreation sPC(pBrep->GetInfiniteRegion());
     SER( sPC.CreateCone( dHeight, dRadiusBase, dRadiusTop, 0.0, 360.0, sRefFrame ) );
+    // CreateCone leaves edit mode on, in which face caches ignore the trim loops
+    pBrep->m_bEditingEnabled = FALSE;
 
 #ifdef SM_ASSERT_VALID
     SM_ASSERT_VALID( pBrep );
@@ -765,13 +790,13 @@ NOTES ---   Defined by inside/outside radii and start/end angles
 ***********************************************************************/
 SmApiStatus SmApiCreateCylindricalBox
 (
-    const SmVector3d& crOrigin,        ///< [in ]: Position of origin on Z axis at base
+    const SmVector3d& crOrigin,  ///< [in ]: Position of origin on Z axis at base
     double dLength,              ///< [in ]: Length along Z axis
     double dInsideRadius,        ///< [in ]: Inside radius from Z axis
     double dOutsideRadius,       ///< [in ]: Outside radius from Z axis
     double dStartAngleDeg,       ///< [in ]: Start angle from X axis in XY plane
-    double dEndAngleDeg,         ///< [in ]: End angle from X axis in XY plane
-    SmBrep*& rpResult           ///< [out]: Resulting SmBrep
+    double dEndAngleDeg,         ///< [in ]: End angle; sweep in (0,360], dEndAngDeg - dStartAngDeg <= 360, else sweep is rejected 
+    SmBrep*& rpResult            ///< [out]: Resulting SmBrep
 )
 {
     rpResult = NULL;
@@ -779,7 +804,7 @@ SmApiStatus SmApiCreateCylindricalBox
         !SM_IS_VALID_DOUBLE( dOutsideRadius ) || dOutsideRadius <= dInsideRadius + SM_EFF_ZERO ||
         !SM_IS_VALID_DOUBLE( dStartAngleDeg ) || !SM_IS_VALID_DOUBLE( dEndAngleDeg ) ||
         dStartAngleDeg < -360.0 || dStartAngleDeg > 360.0 ||
-        dEndAngleDeg <= dStartAngleDeg + SM_EFF_ZERO || dEndAngleDeg - dStartAngleDeg > 360.0 )
+        dEndAngleDeg <= dStartAngleDeg + SM_EFF_ZERO || dEndAngleDeg - dStartAngleDeg > 360.0 + SM_EFF_ZERO_DEG )
         return( SM_ERR_INVALID_INPUT );
 
     SmVector3d sXaxis(1.0,0.0,0.0);
@@ -933,6 +958,7 @@ SmApiStatus SmApiCreatePartialCone
 
     SmPrimitiveCreation sPC(pBrep->GetInfiniteRegion());
     SER( sPC.CreateCone( dHeight, dRadiusBase, dRadiusTop, dStartAngleDeg, dEndAngleDeg, sRefFrame ) );
+    pBrep->m_bEditingEnabled = FALSE;  // as in SmApiCreateCone
 
 #ifdef SM_ASSERT_VALID
     SM_ASSERT_VALID( pBrep );
@@ -1164,7 +1190,7 @@ NOTES ---   Uses SmPrimitiveCreation::CreateBlendPrimitive
 ***********************************************************************/
 SmApiStatus SmApiCreateBlendPrimitive
 (
-    SmBrep* pBrep,                ///< [in ]: Brep containing the boundary edges
+    SmBrep* pBrep,                ///< [in/out]: Brep containing the boundary edges
     SmEdge* pEdge1,               ///< [in ]: First boundary edge (start of blend)
     SmFace* pFace1,               ///< [in ]: Target start blend surface 
     SmEdge* pEdge2,               ///< [in ]: End surface boundary curve
@@ -1335,12 +1361,21 @@ NOTES ---   Uses SmPrimitiveCreation::CreateSkinFromFaces
 SmApiStatus SmApiCreateSkinFromFaces
 (
     SmTArray<SmFace*>& rFaces,              ///< [in ]: Sequence of faces whose loops to loft between
-    ULONG lDegree,                          ///< [in ]: Degree in loft direction: 1=linear, 2=quad, 3=cubic
+    ULONG lDegree,                          ///< [in ]: Degree in loft direction: 1=linear, 2=quad, 3=cubic, up to NL_MAXDEG
     SmTArray<SmFace*>& rNewFaces,           ///< [out]: Resulting lofted faces
     SmBrep*& rpResult                      ///< [out]: Resulting SmBrep
 )
 {
     rpResult = NULL;
+
+    // NLib's surface evaluators size their basis-function stack arrays by
+    // NL_MAXDEG, so evaluating a loft of higher degree overflows the stack.
+    if( lDegree < 1 || lDegree > NL_MAXDEG )
+    {
+        rNewFaces.ReSet();
+        return SM_ERR_INVALID_INPUT;
+    }
+
     SmBrep* pBrep = new (*SmApiGetOrCreateContext()) SmBrep();
     SmObjDelete sBrepCleanup( pBrep );
 

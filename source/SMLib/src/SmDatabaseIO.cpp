@@ -16,6 +16,7 @@
 #include <SmSurfTypes.h>
 #include <SmVolumeTypes.h>
 #include <limits.h>
+#include <iomanip>
 
 // Note:  BigEndian machines  ( IBM/SPARC/MAC) will store binary
 // SMS data in Little-endian format , and all reads/writes will
@@ -403,11 +404,13 @@ SmStatus SmDatabaseIO::ReadType(long & rlType,   // in : type object to load fro
   if(m_eFileType == SM_ASCII) { char sBuff[SM_MAXSIZE];
 
                                 // Object Type:
-                                *m_pStreamIn >> sBuff >> sBuff >> rlType ;  GoToNextLine() ;
+                                *m_pStreamIn >> std::setw(sizeof(sBuff)) >> sBuff >> std::setw(sizeof(sBuff)) >> sBuff >> rlType ;  GoToNextLine() ;
 
                                 // optional dimension
                                 if(pOptDim)
-                                  { *m_pStreamIn >> sBuff >> sBuff >> *pOptDim ; GoToNextLine() ; }
+                                  { *m_pStreamIn >> std::setw(sizeof(sBuff)) >> sBuff >> std::setw(sizeof(sBuff)) >> sBuff >> *pOptDim ; GoToNextLine() ; }
+
+                                SER_MSG(ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, _T("SmDatabaseIO::ReadType: unreadable object type")) ;
                               }
   else                        { SER(ReadLong(rlType)) ;
 
@@ -415,6 +418,8 @@ SmStatus SmDatabaseIO::ReadType(long & rlType,   // in : type object to load fro
                                   { SER(ReadLong(*pOptDim)) ; }
                               }
 
+  // the type is not set when the data ends early
+  SER_MSG(ReadFailed() ? SM_ERR_INVALID_INPUT : SM_SUCCESS, _T("Object type missing or not a number.")) ;
 
 #ifdef SM_DEBUG_CODE
   if(!IsValidType(rlType))
@@ -575,10 +580,12 @@ SmStatus SmDatabaseIO::ReadLong(long & rLong)
         else
         { llTemp = llLong; }
 
-        if ( llTemp > LONG_MAX )
-        { SER( SM_ERR ); }
+        // The file stores 64 bits, but long is 32 bits on Windows. A value that does not fit is
+        // bad input, so report it the same way on every platform instead of truncating it.
+        if ( llTemp > LONG_MAX || llTemp < LONG_MIN )
+        { SER_MSG( SM_ERR_INVALID_INPUT, _T("SmDatabaseIO::ReadLong: stored value does not fit in a long") ); }
         else
-        { rLong = (ULONG)llTemp; }
+        { rLong = (long)llTemp; }
     }
     else
     {
@@ -608,8 +615,8 @@ SmStatus SmDatabaseIO::ReadLong(ULONG & rLong)
         else 
         { temp = llLong; }
 
-        if ( temp > ULONG_MAX )
-        { SER( SM_ERR ); }
+        if ( temp > ULONG_MAX ) // only possible where ULONG is 32 bits, as on Windows
+        { SER_MSG( SM_ERR_INVALID_INPUT, _T("SmDatabaseIO::ReadLong: stored value does not fit in a ULONG") ); }
         else
         { rLong = (ULONG)temp; }
     }

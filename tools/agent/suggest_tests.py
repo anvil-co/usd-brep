@@ -202,9 +202,10 @@ PROG_TEST_SUITE_RULES = (
     (("sweep",), ("sweeps",)),
     (("primitive", "cone", "cylinder", "sphere", "torus"), ("primitives",)),
     (("tess", "poly", "raytracer", "grid"), ("tessellation",)),
+    (("heal",), ("healing",)),
     (
-        ("trim", "topolog", "brep", "face", "edge", "vertex", "loop", "heal"),
-        ("topology", "trimmed-surfaces", "brep-import"),
+        ("trim", "topolog", "brep", "face", "edge", "vertex", "loop"),
+        ("topology", "healing", "trimmed-surfaces", "brep-import"),
     ),
     (("surfaceintersector", "ssi"), ("ssi-analytic", "ssi-advanced")),
     (("curve", "cci"), ("cci-advanced",)),
@@ -217,31 +218,6 @@ def changed_paths_from_git() -> list[str]:
     commands = (
         ("git", "diff", "--name-only", "HEAD", "--"),
         ("git", "diff", "--name-only", "--"),
-        (
-            "git",
-            "-c",
-            "filter.lfs.process=",
-            "-c",
-            "filter.lfs.clean=cat",
-            "-c",
-            "filter.lfs.required=false",
-            "diff",
-            "--name-only",
-            "HEAD",
-            "--",
-        ),
-        (
-            "git",
-            "-c",
-            "filter.lfs.process=",
-            "-c",
-            "filter.lfs.clean=cat",
-            "-c",
-            "filter.lfs.required=false",
-            "diff",
-            "--name-only",
-            "--",
-        ),
     )
     paths: list[str] = []
     for command in commands:

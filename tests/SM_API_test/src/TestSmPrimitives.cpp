@@ -17,6 +17,7 @@
 #include <SmApiBrep.h>
 #include <SmBSplineCurve.h>
 #include <SmBrep.h>
+#include <SmCylinder.h>
 #include <SmPlane.h>
 #include <SmCurve.h>
 #include <SmLine.h>
@@ -111,13 +112,25 @@ SmStatus TestSmCreateBox()
         return SM_ERR;
 
     // Invalid angles are rejected too: start outside [-360, 360], end not after
-    // start, and a sweep over 360 degrees.
-    const double aBadAngles[][2] = { { 400.0, 450.0 }, { 90.0, 10.0 }, { 45.0, 45.0 }, { 0.0, 400.0 } };
-    for( int ii = 0; ii < 4; ii++ )
+    // start, and a sweep beyond the full-turn snapping tolerance.
+    const double aBadAngles[][2] = { { 400.0, 450.0 }, { 90.0, 10.0 }, { 45.0, 45.0 }, { 0.0, 400.0 },
+                                    { 0.0, 360.0 + 2.0 * SM_EFF_ZERO_DEG } };
+    for( int ii = 0; ii < 5; ii++ )
     {
         pOut = pResult;
         if( SmApiCreateCylindricalBox(sPositon, 10, 2, 5, aBadAngles[ii][0], aBadAngles[ii][1], pOut) != SM_ERR_INVALID_INPUT
             || pOut != NULL )
+            return SM_ERR;
+    }
+
+    // The wrapper must admit exact and near-full turns to the kernel.
+    const double aFullTurns[] = { 360.0, 360.0 - 0.5 * SM_EFF_ZERO_DEG, 360.0 + 0.5 * SM_EFF_ZERO_DEG };
+    for( ULONG ii = 0; ii < sizeof(aFullTurns) / sizeof(aFullTurns[0]); ii++ )
+    {
+        SmBrep* pFullTurn = NULL;
+        SER(SmApiCreateCylindricalBox(sPositon, 10, 2, 5, 45.0, 45.0 + aFullTurns[ii], pFullTurn));
+        SmObjDelete sFullTurnCleanup(pFullTurn);
+        if( pFullTurn == NULL || pFullTurn->GetNumFaces() != 4 || !pFullTurn->IsManifoldSolid() )
             return SM_ERR;
     }
 
@@ -395,6 +408,98 @@ SmStatus TestSmCreateLinearSweepCylinder()
 
 
 //*************************************************************************
+// Sweep rCurves dDist along rDir and check for a manifold solid of volume
+// dExpectedVolume (1e-5 relative); optionally report an SmCylinder face.
+//*************************************************************************
+
+static SmStatus CheckLinearSweepSolid( const SmTArray<SmCurve*>& rCurves, const SmVector3d& rDir, double dDist,
+                                       double dExpectedVolume, SmBoolean* pOptHasCylinder = NULL )
+{
+    SmBrep* pResult = NULL;
+    SER( SmApiCreateLinearSweep(rCurves, rDir, dDist, TRUE, pResult) );
+    SmObjDelete sResultCleanup(pResult);
+
+    SmBoolean bIsManifoldSolid = FALSE;
+    SER( SmApiBrepIsManifoldSolid(pResult, bIsManifoldSolid) );
+    double dVolume = 0.0;
+    SER( SmApiBrepComputeVolume(pResult, 1.0e-6, dVolume) );
+    if( !bIsManifoldSolid || fabs(dVolume - dExpectedVolume) > dExpectedVolume * 1.0e-5 )
+        return SM_ERR;
+
+    if( pOptHasCylinder )
+    {
+        *pOptHasCylinder = FALSE;
+        SmTArray<SmFace*> sFaces;
+        SER( SmApiGetFaces(pResult, sFaces) );
+        for( ULONG ii = 0; ii < sFaces.GetSize(); ii++ )
+            if( sFaces[ii]->GetSurface()->IsKindOf(SmCylinder_TYPE) )
+                *pOptHasCylinder = TRUE;
+    }
+    return SM_SUCCESS;
+}
+
+//*************************************************************************
+// Oblique, non-unit, near-axial and negative linear sweeps give closed solids.
+//*************************************************************************
+
+SmStatus TestSmCreateLinearSweepOblique()
+{
+    SmApiCreateContext();
+
+    // 2x2 square swept 3 along non-unit (1,0,1): volume 4*3*cos45.
+    SmTArray<SmBSplineCurve*> sSquare;
+    SER( SmApiCreateRectangle(SmPoint3d(0.0, 0.0, 0.0), 2.0, 2.0, sSquare) );
+    SmObjsDelete<SmBSplineCurve*> sSquareCleanup(&sSquare);
+
+    SmTArray<SmCurve*> sCurvesToSweep;
+    for( ULONG ii = 0; ii < sSquare.GetSize(); ii++ )
+        sCurvesToSweep.Add( sSquare[ii] );
+
+    SER( CheckLinearSweepSolid(sCurvesToSweep, SmVector3d(1.0, 0.0, 1.0), 3.0, 12.0 * sqrt(0.5)) );
+
+    // r=5 circle swept 10: along its axis an SmCylinder, 0.3 deg off it a
+    // closed oblique cylinder.
+    SmBSplineCurve* pCircle = NULL;
+    SER( SmApiCreateArc(SmPoint3d(0.0, 0.0, 0.0), 5.0, 0.0, 360.0, pCircle) );
+    SmObjDelete sCircleCleanup(pCircle);
+    SmTArray<SmCurve*> sCircleToSweep;
+    sCircleToSweep.Add( pCircle );
+
+    const double dCircleVolume = SM_PI * 25.0 * 10.0;
+    SmBoolean bHasCylinder = FALSE;
+    SER( CheckLinearSweepSolid(sCircleToSweep, SmVector3d(0.0, 0.0, 2.0), 10.0, dCircleVolume, &bHasCylinder) );
+    if( !bHasCylinder )
+        return SM_ERR;
+
+    const double dTiltRad = 0.3 * SM_PI / 180.0;
+    SER( CheckLinearSweepSolid(sCircleToSweep, SmVector3d(sin(dTiltRad), 0.0, cos(dTiltRad)), 10.0,
+                               dCircleVolume * cos(dTiltRad)) );
+
+    // Long sweep at a tiny angle: the cap is ~9e-4 off a right cylinder.
+    const double dLongTiltRad = 5.0e-5 * SM_PI / 180.0;
+    SER( CheckLinearSweepSolid(sCircleToSweep, SmVector3d(sin(dLongTiltRad), 0.0, cos(dLongTiltRad)), 1000.0,
+                               dCircleVolume * 100.0 * cos(dLongTiltRad)) );
+
+    // Negative distances sweep against the direction.
+    const double dObliqueRad = 30.0 * SM_PI / 180.0;
+    SER( CheckLinearSweepSolid(sCircleToSweep, SmVector3d(0.0, 0.0, 1.0), -10.0, dCircleVolume) );
+    SER( CheckLinearSweepSolid(sCircleToSweep, SmVector3d(sin(dObliqueRad), 0.0, cos(dObliqueRad)), -10.0,
+                               dCircleVolume * cos(dObliqueRad)) );
+    SER( CheckLinearSweepSolid(sCurvesToSweep, SmVector3d(1.0, 0.0, 1.0), -3.0, 12.0 * sqrt(0.5)) );
+
+    // Repeated sweeps ignore the magnitude: 2 steps of 1 reach z = 2.
+    SmBrep* pRepeated = NULL;
+    SER( SmApiCreateLinearSweepWithRepetitions(sCurvesToSweep, SmVector3d(0.0, 0.0, 2.0), 1.0, 2, FALSE, pRepeated) );
+    SmObjDelete sRepeatedCleanup(pRepeated);
+    SmPoint3d sMin, sMax;
+    SER( SmApiBrepBoundingBox(pRepeated, TRUE, sMin, sMax) );
+    if( fabs(sMin.z) > 1.0e-3 || fabs(sMax.z - 2.0) > 1.0e-3 )
+        return SM_ERR;
+
+    return SM_SUCCESS;
+}
+
+//*************************************************************************
 // 
 //*************************************************************************
 
@@ -428,9 +533,74 @@ SmStatus TestSmCreateDraftSweep()
 
     SmBrep* pResult = NULL;
     SmStatus stat = SmApiCreateDraftSweep(sCurvesToSweep, dHeight, dAngle, 1, 3, pResult);
-    
+
 
     return( stat );
+}
+
+
+//*************************************************************************
+// Sweep an XY-plane profile 3 capped steps of 1 along rDir: check it is a valid solid.
+//*************************************************************************
+
+static SmStatus CheckCappedRepeatedSweep( const SmTArray<SmCurve*>& rCurves, const SmVector3d& rDir,
+                                          double dProfileArea, ULONG lExpectedFaces )
+{
+    SmBrep* pResult = NULL;
+    SER( SmApiCreateLinearSweepWithRepetitions(rCurves, rDir, 1.0, 3, TRUE, pResult) );
+    SmObjDelete sResultCleanup(pResult);
+
+    SmBoolean bIsManifoldSolid = FALSE;
+    SER( SmApiBrepIsManifoldSolid(pResult, bIsManifoldSolid) );
+    double dVolume = 0.0;
+    SER( SmApiBrepComputeVolume(pResult, 1.0e-6, dVolume) );
+    SmTArray<SmFace*> sFaces;
+    SER( SmApiGetFaces(pResult, sFaces) );
+
+    const double dExpectedVolume = dProfileArea * 3.0 * rDir.z;
+    if( !bIsManifoldSolid || fabs(dVolume - dExpectedVolume) > dExpectedVolume * 1.0e-5
+        || sFaces.GetSize() != lExpectedFaces || !pResult->AssertValid(NULL, SM_LEVEL_2) )
+        return SM_ERR;
+
+    return SM_SUCCESS;
+}
+
+//*************************************************************************
+// Capped sweeps with repetitions: one band of sides per step, two caps.
+//*************************************************************************
+
+SmStatus TestSmCreateLinearSweepRepeatedCapped()
+{
+    SmApiCreateContext();
+
+    SmTArray<SmBSplineCurve*> sSquare;
+    SER( SmApiCreateRectangle(SmPoint3d(0.0, 0.0, 0.0), 2.0, 2.0, sSquare) );
+    SmObjsDelete<SmBSplineCurve*> sSquareCleanup(&sSquare);
+    SmBSplineCurve *pInner = NULL, *pOuter = NULL, *pOther = NULL;
+    SER( SmApiCreateArc(SmPoint3d(0.0, 0.0, 0.0), 1.0, 0.0, 360.0, pInner) );
+    SmObjDelete sInnerCleanup(pInner);
+    SER( SmApiCreateArc(SmPoint3d(0.0, 0.0, 0.0), 2.0, 0.0, 360.0, pOuter) );
+    SmObjDelete sOuterCleanup(pOuter);
+    SER( SmApiCreateArc(SmPoint3d(5.0, 0.0, 0.0), 1.0, 0.0, 360.0, pOther) );
+    SmObjDelete sOtherCleanup(pOther);
+
+    SmTArray<SmCurve*> sSquareProfile, sAnnulus, sTwoCircles;
+    for( ULONG ii = 0; ii < sSquare.GetSize(); ii++ )
+        sSquareProfile.Add( sSquare[ii] );
+    sAnnulus.Add( pOuter );
+    sAnnulus.Add( pInner );
+    sTwoCircles.Add( pInner );
+    sTwoCircles.Add( pOther );
+
+    const SmVector3d aDirs[] = { SmVector3d(0.0, 0.0, 1.0), SmVector3d(sqrt(0.5), 0.0, sqrt(0.5)) };
+    for( const SmVector3d& rDir : aDirs )
+    {
+        SER( CheckCappedRepeatedSweep(sSquareProfile, rDir, 4.0, 4 * 3 + 2) );
+        SER( CheckCappedRepeatedSweep(sAnnulus, rDir, 3.0 * SM_PI, 2 * 3 + 2) );
+        SER( CheckCappedRepeatedSweep(sTwoCircles, rDir, 2.0 * SM_PI, 2 * 3 + 4) );
+    }
+
+    return SM_SUCCESS;
 }
 
 
@@ -655,6 +825,46 @@ SmStatus TestSmCreateSkinPrimitive()
         fabs(dMultiLoopVolume-dExpectedMultiLoopVolume) > dExpectedMultiLoopVolume*1.0e-4 )
         return SM_ERR;
 
+    // Profiles whose knots differ slightly must still lie on the skin: merging close knots used to move them.
+    const double adX[] = { 1, 1, 0, -1, -1, -1,  0,  1, 1 };
+    const double adY[] = { 0, 1, 1,  1,  0, -1, -1, -1, 0 };
+    SmTArray<const SmCurve*> sKnotProfiles;
+    SmObjsDelete<const SmCurve*> sKnotProfilesCleanup(&sKnotProfiles);
+    SmTArray<ULONG> sKnotCurvesPerProfile;
+    for( ULONG ii=0; ii<4; ii++ )
+    {
+        SmTArray<SmPoint3d> sPts;
+        for( ULONG jj=0; jj<9; jj++ )
+            sPts.Add(SmPoint3d((4.0 + ii)*adX[jj], (3.0 - 0.3*ii)*adY[jj], 6.0*ii));
+        SmTArray<double> sKnots;
+        SmTArray<ULONG> sMults;
+        for( ULONG jj=0; jj<=6; jj++ )
+        {
+            sKnots.Add((jj == 0 || jj == 6) ? jj/6.0 : jj/6.0 + 2.0e-4*ii);
+            sMults.Add((jj == 0 || jj == 6) ? 4 : 1);
+        }
+        SmBSplineCurve* pProfile = NULL;
+        SER( SmApiCreateCanonicalCurve(sPts, sKnots, sMults, NULL, 3, SM_CF_UNSPECIFIED, pProfile) );
+        sKnotProfiles.Add(pProfile);
+        sKnotCurvesPerProfile.Add(1);
+    }
+
+    SmBrep* pKnotResult = NULL;
+    SER( SmApiCreateSkinPrimitive(sKnotCurvesPerProfile, sKnotProfiles, 1, TRUE, pKnotResult, NULL, NULL, NULL) );
+    SmObjDelete sKnotResultCleanup(pKnotResult);
+
+    // The middle profile lies only on the side face.
+    const SmExtent1d sIvl = sKnotProfiles[1]->GetNaturalInterval();
+    for( ULONG jj=0; jj<=10; jj++ )
+    {
+        SmPoint3d sPt, sClosest;
+        double dDist = 0.0;
+        SER( sKnotProfiles[1]->EvaluatePoint(sIvl.Evaluate(jj/10.0), sPt) );
+        SER( SmApiBrepClosestPoint(pKnotResult, sPt, sClosest, dDist) );
+        if( dDist > 1.0e-6 )
+            return SM_ERR;
+    }
+
     return SM_SUCCESS;
 }
 
@@ -749,6 +959,10 @@ SmStatus TestSmPrimitives()
         return( stat );
 
     stat = TestSmCreateLinearSweepCylinder();
+    if( stat != SM_SUCCESS )
+        return( stat );
+
+    stat = TestSmCreateLinearSweepOblique();
     if( stat != SM_SUCCESS )
         return( stat );
 
